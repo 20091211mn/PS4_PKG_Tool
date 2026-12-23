@@ -1,21 +1,7 @@
-name: Build and Release Official APK
+name: Build and Release Official APK (full, no Shorebird)
 
 on:
-  push:
-    branches:
-      - main
-      - master
-    paths-ignore:
-      - 'pc/**'
-      - 'ps4-pkg-pc/**'
-      - 'app/**'
-      - 'ps4ui/**'
-      - 'ci/**'
-      - 'ps4_v*.zip'
-      - '**.md'
-      - '**.txt'
-      - '.github/workflows/build-pc.yml'
-      - '.github/workflows/build-ps4.yml'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

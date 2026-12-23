@@ -1,4 +1,5 @@
 import 'ads.dart';
+import 'updater.dart';
 import 'transfer_hub.dart';
 import 'firebase_ios.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -22,6 +23,7 @@ void main() async {
   AppSettings.languageNotifier.addListener(() => prefs.setString('lang', AppSettings.languageNotifier.value));
   runApp(const PS4PKGApp());
   Ads.init();
+  AppUpdater.autoCheck();
 }
 
 class AppSettings {
@@ -189,14 +191,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('تم تنظيف الملفات المؤقتة بنجاح!')));
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.system_update, color: Color(0xFF7C4DFF)),
-              title: const Text('التحقق من وجود تحديثات'),
-              subtitle: const Text('الإصدار الحالي: v1.0.0 Pro'),
-              onTap: () {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('أنت تستخدم أحدث إصدار بالفعل!')));
-              },
-            ),
+            const UpdateTile(),
           ],
         ),
       ),
