@@ -107,21 +107,69 @@ Future<String?> pickFromFolder(BuildContext context) async {
   );
 }
 
+final RegExp _partRe = RegExp(r'^(.*)\.part_?(\d+)$', caseSensitive: false);
+final RegExp _numRe = RegExp(r'^(.*)\.(\d{2,4})$');
+
+/// اسم جزء -> (الاسم الأساسي، الرقم) أو null لو الاسم غير قياسي.
+({String base, int n})? parsePartName(String name) {
+  final m = _partRe.firstMatch(name) ?? _numRe.firstMatch(name);
+  if (m == null) return null;
+  return (base: m.group(1)!, n: int.parse(m.group(2)!));
+}
+
+Future<List<String>?> _pickManually(BuildContext context, List<File> files) {
+  final chosen = <String>{};
+  return showModalBottomSheet<List<String>>(
+    context: context,
+    isScrollControlled: true,
+    builder: (c) => StatefulBuilder(
+      builder: (c, setSt) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Padding(padding: EdgeInsets.all(12), child: Text('اختر الملفات اللي تبي تدمجها (على الأقل 2)', style: TextStyle(fontWeight: FontWeight.bold))),
+          Flexible(
+            child: ListView(shrinkWrap: true, children: [
+              for (final x in files)
+                CheckboxListTile(
+                  value: chosen.contains(x.path),
+                  title: Text(x.path.split('/').last, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(_fmtSize(x.lengthSync())),
+                  onChanged: (v) => setSt(() => v == true ? chosen.add(x.path) : chosen.remove(x.path)),
+                ),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: ElevatedButton(
+              onPressed: chosen.length >= 2 ? () => Navigator.pop(c, (chosen.toList()..sort())) : null,
+              style: ElevatedButton.styleFrom(minimumSize: const Size(double.infinity, 46)),
+              child: Text('تم (${chosen.length})'),
+            ),
+          ),
+        ]),
+      ),
+    ),
+  );
+}
+
+String _fmtSize(int b) => b >= 1073741824 ? '${(b / 1073741824).toStringAsFixed(2)} GB' : '${(b / 1048576).toStringAsFixed(1)} MB';
+
 Future<List<String>> pickPartsFromFolder(BuildContext context) async {
   final dir = await FilePicker.platform.getDirectoryPath();
   if (dir == null) return [];
-  final re = RegExp(r'^(.*)\.part(\d+)$');
+  final all = Directory(dir).listSync().whereType<File>().toList()..sort((a, b) => a.path.compareTo(b.path));
   final groups = <String, List<String>>{};
-  for (final e in Directory(dir).listSync().whereType<File>()) {
-    final m = re.firstMatch(e.path.split('/').last);
-    if (m != null) groups.putIfAbsent(m.group(1)!, () => []).add(e.path);
+  for (final e in all) {
+    final r = parsePartName(e.path.split('/').last);
+    if (r != null) groups.putIfAbsent(r.base, () => []).add(e.path);
   }
+  groups.removeWhere((k, v) => v.length < 2);
   if (!context.mounted) return [];
-  if (groups.isEmpty) {
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('ما لقيت أجزاء .partN في المجلد')));
+  if (all.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('المجلد فاضي أو ما فيه صلاحية')));
     return [];
   }
   if (groups.length == 1) return groups.values.first;
+  if (groups.isEmpty) return await _pickManually(context, all) ?? [];
   final pick = await showModalBottomSheet<String>(
     context: context,
     builder: (c) => SafeArea(
@@ -132,10 +180,17 @@ Future<List<String>> pickPartsFromFolder(BuildContext context) async {
             subtitle: Text('${groups[k]!.length} أجزاء'),
             onTap: () => Navigator.pop(c, k),
           ),
+        ListTile(
+          leading: const Icon(Icons.checklist),
+          title: const Text('اختيار الملفات يدوياً'),
+          onTap: () => Navigator.pop(c, '\u0000manual'),
+        ),
       ]),
     ),
   );
-  return pick == null ? [] : groups[pick]!;
+  if (pick == null) return [];
+  if (pick == '\u0000manual') return await _pickManually(context, all) ?? [];
+  return groups[pick]!;
 }
 
 Future<String> splitFile(String path, int parts, void Function(double) onProgress) async {
@@ -170,51 +225,142 @@ Future<String> splitFile(String path, int parts, void Function(double) onProgres
 class _Part {
   final String path;
   final int n;
-  _Part(this.path, this.n);
+  final int size;
+  _Part(this.path, this.n, this.size);
+}
+
+class PartPlan {
+  final List<_Part> parts;
+  final String outName;
+  final List<String> missing;
+  final List<String> warnings;
+  final int total;
+  PartPlan(this.parts, this.outName, this.missing, this.warnings, this.total);
+  bool get ok => missing.isEmpty;
+
+  String describe() {
+    final b = StringBuffer('${parts.length} أجزاء • ${_fmtSize(total)}\n');
+    if (missing.isNotEmpty) {
+      b.write('❌ في ملف ناقص: ${missing.join('، ')}');
+    } else {
+      b.write('لا يوجد ملف ناقص ✓');
+    }
+    for (final w in warnings) {
+      b.write('\n⚠ $w');
+    }
+    return b.toString();
+  }
+}
+
+/// يفحص الأجزاء: الأرقام الناقصة، الأحجام، وترويسة PKG. لا يكتب شيئاً.
+PartPlan buildPlan(List<String> paths) {
+  if (paths.length < 2) throw 'اختر ملفين على الأقل';
+  final warnings = <String>[];
+  final missing = <String>[];
+  final parsed = <_Part>[];
+  String? base;
+  var allParsed = true;
+  for (final p in paths) {
+    final name = p.split('/').last;
+    final r = parsePartName(name);
+    if (r == null) {
+      allParsed = false;
+      break;
+    }
+    if (base != null && base != r.base) throw 'الأجزاء من ملفات مختلفة: $base و ${r.base}';
+    base = r.base;
+    parsed.add(_Part(p, r.n, File(p).lengthSync()));
+  }
+  List<_Part> list;
+  String outName;
+  if (allParsed) {
+    list = parsed..sort((a, b) => a.n.compareTo(b.n));
+    outName = base!;
+    for (int i = 1; i < list.length; i++) {
+      if (list[i].n == list[i - 1].n) throw 'جزء مكرر: ${list[i].n}';
+    }
+    final first = list.first.n == 0 ? 0 : 1;
+    final present = list.map((x) => x.n).toSet();
+    for (int n = first; n <= list.last.n; n++) {
+      if (!present.contains(n)) missing.add('الجزء $n');
+    }
+  } else {
+    final sorted = List<String>.from(paths)..sort();
+    list = [for (int i = 0; i < sorted.length; i++) _Part(sorted[i], i + 1, File(sorted[i]).lengthSync())];
+    final firstName = sorted.first.split('/').last;
+    outName = '${firstName.split('.').first}_merged.pkg';
+    warnings.add('أسماء الملفات غير قياسية، الدمج بترتيب الاسم. تأكد من الترتيب.');
+  }
+  final total = list.fold<int>(0, (a, x) => a + x.size);
+  // كل الأجزاء ما عدا الأخير لازم تكون بنفس الحجم
+  for (int i = 1; i < list.length - 1; i++) {
+    if (list[i].size != list.first.size) {
+      warnings.add('حجم الجزء ${list[i].n} مختلف (${_fmtSize(list[i].size)}) - ممكن تحميل غير مكتمل');
+    }
+  }
+  if (list.length > 1 && list.last.size > list.first.size) {
+    warnings.add('الجزء الأخير أكبر من الأول - تأكد أن الأجزاء من نفس التقسيم');
+  }
+  // ترويسة PKG: الجزء الأول لازم يبدأ بـ 7F 43 4E 54
+  try {
+    final raf = File(list.first.path).openSync();
+    final h = raf.readSync(0x40);
+    raf.closeSync();
+    if (h.length >= 0x40) {
+      if (h[0] == 0x7F && h[1] == 0x43 && h[2] == 0x4E && h[3] == 0x54) {
+        int u64(int o) {
+          var v = 0;
+          for (int i = 0; i < 8; i++) {
+            v = (v << 8) | h[o + i];
+          }
+          return v;
+        }
+        final expected = u64(0x30) + u64(0x38);
+        if (expected > 0 && expected < (1 << 40) && total + 1048576 < expected) {
+          warnings.add('الحجم الكلي أصغر من المتوقع حسب ترويسة PKG (ناقص تقريباً ${_fmtSize(expected - total)})');
+        }
+      } else {
+        warnings.add('الجزء الأول ما يبدأ بترويسة PKG (ممكن الترتيب غلط)');
+      }
+    }
+  } catch (_) {}
+  return PartPlan(list, outName, missing, warnings, total);
 }
 
 Future<String> mergeFiles(List<String> paths, void Function(double) onProgress) async {
-  final re = RegExp(r'^(.*)\.part(\d+)$');
-  String? base;
-  final list = <_Part>[];
-  for (final p in paths) {
-    final name = p.split('/').last;
-    final m = re.firstMatch(name);
-    if (m == null) throw 'اسم غير صالح (لازم ينتهي بـ .partN): $name';
-    if (base != null && base != m.group(1)) throw 'الأجزاء من ملفات مختلفة';
-    base = m.group(1);
-    list.add(_Part(p, int.parse(m.group(2)!)));
-  }
-  list.sort((a, b) => a.n.compareTo(b.n));
-  for (int i = 0; i < list.length; i++) {
-    if (list[i].n != i + 1) throw 'جزء ناقص: متوقع part${i + 1}';
-  }
-  int total = 0;
-  for (final x in list) {
-    total += await File(x.path).length();
-  }
+  final plan = buildPlan(paths);
+  if (!plan.ok) throw 'في ملف ناقص: ${plan.missing.join('، ')}';
   final dir = await outDir();
-  final out = File('${dir.path}/$base');
-  final dst = await out.open(mode: FileMode.write);
+  final out = File('${dir.path}/${plan.outName}');
+  final tmp = File('${out.path}.merging');
+  if (await tmp.exists()) await tmp.delete();
+  final dst = await tmp.open(mode: FileMode.write);
   int done = 0;
   try {
-    for (final x in list) {
+    for (final x in plan.parts) {
       final src = await File(x.path).open();
       try {
-        final len = await src.length();
-        await _copyRange(src, dst, len, (n) {
+        await _copyRange(src, dst, x.size, (n) {
           done += n;
-          onProgress(done / total);
+          onProgress(done / plan.total);
         });
       } finally {
         await src.close();
       }
     }
     await dst.flush();
-  } finally {
+  } catch (e) {
     await dst.close();
+    if (await tmp.exists()) await tmp.delete();
+    rethrow;
   }
-  if (await out.length() != total) throw 'الحجم النهائي غلط';
+  await dst.close();
+  if (await tmp.length() != plan.total) {
+    await tmp.delete();
+    throw 'الحجم النهائي غلط (المساحة ممكن خلصت)';
+  }
+  if (await out.exists()) await out.delete();
+  await tmp.rename(out.path);
   return out.path;
 }
 
@@ -335,7 +481,7 @@ class _SplitTabState extends State<SplitTab> {
           if (_busy) LinearProgressIndicator(value: _progress, color: kPurple),
           if (_busy) Text('${(_progress * 100).toStringAsFixed(1)}%   $_speed', style: const TextStyle(color: Colors.grey, fontSize: 12)),
           const SizedBox(height: 10),
-          Text(_status, textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: _status.contains('✓') ? Colors.greenAccent : Colors.grey)),
+          Text(_status, textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: _status.contains('❌') || _status.startsWith('خطأ') || _status.startsWith('فشل') ? Colors.redAccent : (_status.contains('✓') ? Colors.greenAccent : Colors.grey))),
           const SizedBox(height: 15),
           ElevatedButton(
             onPressed: _busy ? null : _go,
@@ -372,10 +518,18 @@ class _MergeTabState extends State<MergeTab> {
         p = r == null ? <String>[] : r.files.where((x) => x.path != null).map((x) => x.path!).toList();
       }
       if (p.isEmpty) return;
+      String st;
+      try {
+        final plan = buildPlan(p);
+        st = plan.describe();
+        if (plan.ok && plan.warnings.isEmpty) st += '\n✓';
+      } catch (e) {
+        st = 'خطأ: $e';
+      }
       setState(() {
         _paths = p;
         _progress = 0;
-        _status = 'تم اختيار ${p.length} أجزاء ✓';
+        _status = st;
       });
     } catch (e) {
       setState(() => _status = 'خطأ في الاختيار: $e');
@@ -384,7 +538,7 @@ class _MergeTabState extends State<MergeTab> {
 
   Future<void> _go() async {
     if (_paths.length < 2) {
-      setState(() => _status = 'اختر جزئين على الأقل');
+      setState(() => _status = 'اختر ملفين على الأقل');
       return;
     }
     setState(() { _busy = true; _progress = 0; _speed = ''; _status = 'جاري الدمج...'; });
