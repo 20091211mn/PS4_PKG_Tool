@@ -37,6 +37,3 @@ flutter_launcher_icons:
   android: true
   ios: false
   image_path: "assets/icon.png"
-
-dependency_overrides:
-  jni_flutter: 1.0.4+1
