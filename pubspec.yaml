@@ -21,7 +21,6 @@ dependencies:
   firebase_auth: ^6.0.0
   share_plus: ^10.0.0
   shared_preferences: ^2.2.0
-  shorebird_code_push: ^2.0.0
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.0

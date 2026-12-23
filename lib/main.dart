@@ -43,6 +43,7 @@ class PS4PKGApp extends StatelessWidget {
           valueListenable: AppSettings.languageNotifier,
           builder: (context, currentLang, _) {
             return MaterialApp(
+              navigatorKey: AppUpdater.navKey,
               title: 'PKG Tool Pro',
               debugShowCheckedModeBanner: false,
               themeMode: currentTheme,

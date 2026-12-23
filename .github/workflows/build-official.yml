@@ -1,7 +1,21 @@
-name: Build and Release Official APK (full, no Shorebird)
+name: Build and Release Official APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'pc/**'
+      - 'ps4-pkg-pc/**'
+      - 'app/**'
+      - 'ps4ui/**'
+      - 'ci/**'
+      - 'ps4_v*.zip'
+      - '**.md'
+      - '**.txt'
+      - '.github/workflows/build-pc.yml'
+      - '.github/workflows/build-ps4.yml'
+      - '.github/workflows/build-dev.yml'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -56,7 +70,7 @@ jobs:
       - name: Build Official Release APK
         run: |
           set -o pipefail
-          flutter build apk --release --flavor official --target lib/main.dart --target-platform android-arm,android-arm64 --no-tree-shake-icons --android-skip-build-dependency-validation 2>&1 | tee build.log || { echo '=== REAL ERROR ==='; grep -n -B3 -A15 'What went wrong\|Failed to apply\|error:' build.log | head -80; echo '=== DART ERRORS ==='; grep -n 'Error:\|lib/[a-z_]*\.dart:[0-9]' build.log | head -40; exit 1; }
+          flutter build apk --release --flavor official --target lib/main.dart --target-platform android-arm,android-arm64 --build-name=1.0.${{ github.run_number }} --build-number=${{ github.run_number }} --dart-define=BUILD_NUMBER=${{ github.run_number }} --dart-define=REPO=${{ github.repository }} --no-tree-shake-icons --android-skip-build-dependency-validation 2>&1 | tee build.log || { echo '=== REAL ERROR ==='; grep -n -B3 -A15 'What went wrong\|Failed to apply\|error:' build.log | head -80; echo '=== DART ERRORS ==='; grep -n 'Error:\|lib/[a-z_]*\.dart:[0-9]' build.log | head -40; exit 1; }
 
       - name: Upload Artifacts
         uses: actions/upload-artifact@v4
@@ -65,11 +79,24 @@ jobs:
           path: build/app/outputs/flutter-apk/app-official-release.apk
 
       - name: Create GitHub Release & Upload APK
-        uses: softprops/action-gh-release@v1
-        with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: PS4 PKG Tool Official v1.0.${{ github.run_number }}
-          body: "النسخة الرسمية العامة لتطبيق PS4 PKG Tool جاهزة للتحميل المباشر."
-          files: build/app/outputs/flutter-apk/app-official-release.apk
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.run_number }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-official-release.apk ps4-pkg-tool.apk
+          TAG="v1.0.${{ github.run_number }}"
+          MSG="$(git log -1 --pretty=%s)"
+          gh release create "$TAG" ps4-pkg-tool.apk --repo "$GITHUB_REPOSITORY" \
+            --title "PS4 PKG Tool $TAG" --notes "$MSG"
+          python3 - "$TAG" "$MSG" <<'PY' > latest.json
+          import json,sys,os
+          tag,msg=sys.argv[1],sys.argv[2]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          print(json.dumps({"build":int(os.environ["RUN"]),"tag":tag,"notes":msg,
+            "apk":f"https://github.com/{repo}/releases/download/{tag}/ps4-pkg-tool.apk",
+            "page":f"https://github.com/{repo}/releases/tag/{tag}"}))
+          PY
+          gh release view app-meta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create app-meta --repo "$GITHUB_REPOSITORY" --prerelease \
+              --title "Update info" --notes "Version information read by the app"
+          gh release upload app-meta latest.json --clobber --repo "$GITHUB_REPOSITORY"
